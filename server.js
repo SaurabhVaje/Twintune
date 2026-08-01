@@ -54,7 +54,7 @@ function getRoom(code) {
 
 function roomPresence(code) {
   const room = getRoom(code);
-  return [...room.members].map((id) => room.nicknames[id] || 'Listener');
+  return [...room.members].map((id) => ({ id, name: room.nicknames[id] || 'Listener' }));
 }
 
 io.on('connection', (socket) => {
@@ -81,7 +81,7 @@ io.on('connection', (socket) => {
 
     io.to(roomCode).emit('presence', {
       count: room.members.size,
-      names: roomPresence(roomCode),
+      members: roomPresence(roomCode),
     });
 
     socket.to(roomCode).emit('system-message', `${nickname} joined the room.`);
@@ -116,7 +116,42 @@ io.on('connection', (socket) => {
   socket.on('add-to-queue', ({ roomCode, videoId, title }) => {
     const room = getRoom(roomCode);
     room.queue.push({ videoId, title, addedBy: nickname });
-    io.to(roomCode).emit('queue-update', room.queue);
+
+    // Nothing playing? Don't make them wait — start it immediately.
+    if (!room.current) {
+      const next = room.queue.shift();
+      room.current = { videoId: next.videoId, title: next.title, isPlaying: true, seekTime: 0, updatedAt: Date.now() };
+      io.to(roomCode).emit('sync-state', { current: room.current, queue: room.queue });
+    } else {
+      io.to(roomCode).emit('queue-update', room.queue);
+    }
+  });
+
+  socket.on('remove-from-queue', ({ roomCode, index }) => {
+    const room = getRoom(roomCode);
+    if (index >= 0 && index < room.queue.length) {
+      room.queue.splice(index, 1);
+      io.to(roomCode).emit('queue-update', room.queue);
+    }
+  });
+
+  socket.on('track-ended', ({ roomCode }) => {
+    const room = getRoom(roomCode);
+    const now = Date.now();
+    if (room._lastEndedAt && now - room._lastEndedAt < 3000) return; // debounce duplicate ENDED events from both clients
+    room._lastEndedAt = now;
+
+    if (room.queue.length > 0) {
+      const next = room.queue.shift();
+      room.current = { videoId: next.videoId, title: next.title, isPlaying: true, seekTime: 0, updatedAt: Date.now() };
+    } else {
+      room.current = null;
+    }
+    io.to(roomCode).emit('sync-state', { current: room.current, queue: room.queue });
+  });
+
+  socket.on('reaction', ({ roomCode, emoji }) => {
+    io.to(roomCode).emit('reaction', { emoji, name: nickname });
   });
 
   socket.on('chat-message', ({ roomCode, text }) => {
@@ -132,6 +167,23 @@ io.on('connection', (socket) => {
     socket.to(roomCode).emit('typing', { name: nickname, isTyping });
   });
 
+  // --- Screen share signaling ---
+  // The server never sees the video itself — it just relays WebRTC
+  // handshake messages (offer/answer/ICE candidates) between the two peers,
+  // who then connect directly to each other.
+  socket.on('screen-share-signal', ({ targetId, signal }) => {
+    if (!targetId) return;
+    io.to(targetId).emit('screen-share-signal', { fromId: socket.id, fromName: nickname, signal });
+  });
+
+  socket.on('screen-share-started', ({ roomCode }) => {
+    socket.to(roomCode).emit('screen-share-started', { fromId: socket.id, fromName: nickname });
+  });
+
+  socket.on('screen-share-stopped', ({ roomCode }) => {
+    socket.to(roomCode).emit('screen-share-stopped', { fromId: socket.id });
+  });
+
   socket.on('disconnect', () => {
     if (!joinedRoom) return;
     const room = getRoom(joinedRoom);
@@ -139,7 +191,7 @@ io.on('connection', (socket) => {
     delete room.nicknames[socket.id];
     io.to(joinedRoom).emit('presence', {
       count: room.members.size,
-      names: roomPresence(joinedRoom),
+      members: roomPresence(joinedRoom),
     });
     socket.to(joinedRoom).emit('system-message', `${nickname} left the room.`);
     if (room.members.size === 0) delete rooms[joinedRoom];
