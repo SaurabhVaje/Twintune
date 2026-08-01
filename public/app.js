@@ -7,6 +7,13 @@ let myName = '';
 let pendingVideoId = null; // if user picks a track before the YT API has finished loading
 let suppressEvents = false; // true while we're applying a remote sync, to avoid echo loops
 let heartbeatTimer = null;
+let otherMembers = []; // [{ id, name }] — everyone else currently in the room
+
+/* ===== Screen share state ===== */
+let localShareStream = null;
+let isSharing = false;
+const peerConnections = {}; // remoteSocketId -> RTCPeerConnection
+const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
 /* ===== DOM ===== */
 const joinScreen = document.getElementById('join-screen');
@@ -23,6 +30,8 @@ const playerPlaceholder = document.getElementById('player-placeholder');
 const searchForm = document.getElementById('search-form');
 const searchInput = document.getElementById('search-input');
 const searchResults = document.getElementById('search-results');
+const queueList = document.getElementById('queue-list');
+const reactionLayer = document.getElementById('reaction-layer');
 
 const playPauseBtn = document.getElementById('play-pause-btn');
 const seekBar = document.getElementById('seek-bar');
@@ -31,6 +40,12 @@ const chatLog = document.getElementById('chat-log');
 const chatForm = document.getElementById('chat-form');
 const chatInput = document.getElementById('chat-input');
 const typingIndicator = document.getElementById('typing-indicator');
+
+const shareBtn = document.getElementById('share-screen-btn');
+const shareOverlay = document.getElementById('screen-share-overlay');
+const remoteVideo = document.getElementById('remote-screen-video');
+const shareBanner = document.getElementById('share-banner');
+const closeShareBtn = document.getElementById('close-share-btn');
 
 /* ===== Join flow ===== */
 joinForm.addEventListener('submit', (e) => {
@@ -53,8 +68,16 @@ function connectSocket() {
     socket.emit('join-room', { roomCode, name: myName });
   });
 
-  socket.on('presence', ({ count, names }) => {
+  socket.on('presence', ({ count, members }) => {
+    otherMembers = members.filter((m) => m.id !== socket.id);
+    const names = members.map((m) => m.name);
     presenceLabel.textContent = `${count} listening — ${names.join(', ')}`;
+    // If we're already sharing, connect to anyone new who just joined.
+    if (isSharing) {
+      otherMembers.forEach((m) => {
+        if (!peerConnections[m.id]) startShareToPeer(m.id);
+      });
+    }
   });
 
   socket.on('system-message', (text) => addChatLine({ system: true, text }));
@@ -62,7 +85,11 @@ function connectSocket() {
   socket.on('sync-state', ({ current, queue }) => {
     if (current && current.videoId) {
       loadTrack(current.videoId, current.title, current);
+    } else {
+      npTitle.textContent = 'Nothing yet';
+      playerPlaceholder.classList.remove('hidden');
     }
+    renderQueue(queue || []);
   });
 
   socket.on('playback-control', ({ action, seekTime, updatedAt }) => {
@@ -84,9 +111,9 @@ function connectSocket() {
     }
   });
 
-  socket.on('queue-update', () => {
-    // Reserved for a future queue UI — current build plays tracks instantly.
-  });
+  socket.on('queue-update', (queue) => renderQueue(queue));
+
+  socket.on('reaction', ({ emoji }) => spawnFloatingEmoji(emoji));
 
   socket.on('chat-message', ({ name, text }) => {
     addChatLine({ name, text, me: name === myName });
@@ -97,6 +124,40 @@ function connectSocket() {
     typingIndicator.textContent = isTyping ? `${name} is typing…` : '';
     clearTimeout(typingTimeout);
     if (isTyping) typingTimeout = setTimeout(() => (typingIndicator.textContent = ''), 3000);
+  });
+
+  socket.on('screen-share-signal', async ({ fromId, fromName, signal }) => {
+    let pc = peerConnections[fromId];
+
+    if (signal.type === 'offer') {
+      // Someone is sharing their screen with us — set up a receive-only connection.
+      pc = createPeerConnection(fromId);
+      await pc.setRemoteDescription(new RTCSessionDescription(signal));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      socket.emit('screen-share-signal', { targetId: fromId, signal: pc.localDescription });
+      shareBanner.textContent = `${fromName} is sharing their screen`;
+      shareOverlay.classList.remove('hidden');
+      closeShareBtn.classList.remove('hidden');
+    } else if (signal.type === 'answer' && pc) {
+      await pc.setRemoteDescription(new RTCSessionDescription(signal));
+    } else if (signal.candidate && pc) {
+      try { await pc.addIceCandidate(signal.candidate); } catch (e) { /* benign if late */ }
+    }
+  });
+
+  socket.on('screen-share-started', ({ fromName }) => {
+    addChatLine({ system: true, text: `${fromName} started sharing their screen.` });
+  });
+
+  socket.on('screen-share-stopped', ({ fromId }) => {
+    if (peerConnections[fromId]) {
+      peerConnections[fromId].close();
+      delete peerConnections[fromId];
+    }
+    shareOverlay.classList.add('hidden');
+    closeShareBtn.classList.add('hidden');
+    remoteVideo.srcObject = null;
   });
 }
 
@@ -134,6 +195,9 @@ function onPlayerStateChange(e) {
     playPauseBtn.textContent = '▶';
     socket.emit('playback-control', { roomCode, action: 'pause', seekTime: player.getCurrentTime() });
     stopHeartbeat();
+  } else if (e.data === YT.PlayerState.ENDED) {
+    stopHeartbeat();
+    socket.emit('track-ended', { roomCode });
   }
 }
 
@@ -225,9 +289,20 @@ searchForm.addEventListener('submit', async (e) => {
     data.results.forEach((r) => {
       const row = document.createElement('div');
       row.className = 'result-row';
-      row.innerHTML = `<span>▶</span> ${escapeHtml(r.title)} <span>${escapeHtml(r.channel || '')}</span>`;
-      row.addEventListener('click', () => {
+      row.innerHTML = `
+        <span class="row-text">▶ ${escapeHtml(r.title)} <span class="row-channel">${escapeHtml(r.channel || '')}</span></span>
+        <button type="button" class="row-play" title="Play now">Play now</button>
+        <button type="button" class="row-queue" title="Add to queue">+ Queue</button>
+      `;
+      row.querySelector('.row-play').addEventListener('click', (e) => {
+        e.stopPropagation();
         playTrack(r.videoId, r.title);
+        searchResults.innerHTML = '';
+        searchInput.value = '';
+      });
+      row.querySelector('.row-queue').addEventListener('click', (e) => {
+        e.stopPropagation();
+        socket.emit('add-to-queue', { roomCode, videoId: r.videoId, title: r.title });
         searchResults.innerHTML = '';
         searchInput.value = '';
       });
@@ -241,6 +316,124 @@ searchForm.addEventListener('submit', async (e) => {
 function playTrack(videoId, title) {
   socket.emit('play-track', { roomCode, videoId, title });
 }
+
+/* ===== Queue ===== */
+function renderQueue(queue) {
+  if (!queue || queue.length === 0) {
+    queueList.innerHTML = '<p class="queue-empty">Nothing queued — search or paste a link above.</p>';
+    return;
+  }
+  queueList.innerHTML = '';
+  queue.forEach((item, i) => {
+    const row = document.createElement('div');
+    row.className = 'queue-row';
+    row.innerHTML = `
+      <span class="qnum">${i + 1}</span>
+      <span class="qtitle">${escapeHtml(item.title || 'Untitled')}</span>
+      <span class="qadded">${escapeHtml(item.addedBy || '')}</span>
+      <button type="button" class="qremove" title="Remove">✕</button>
+    `;
+    row.querySelector('.qremove').addEventListener('click', () => {
+      socket.emit('remove-from-queue', { roomCode, index: i });
+    });
+    queueList.appendChild(row);
+  });
+}
+
+/* ===== Reactions ===== */
+document.querySelectorAll('.reaction-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const emoji = btn.dataset.emoji;
+    socket.emit('reaction', { roomCode, emoji });
+    spawnFloatingEmoji(emoji);
+  });
+});
+
+function spawnFloatingEmoji(emoji) {
+  const el = document.createElement('span');
+  el.className = 'floating-emoji';
+  el.textContent = emoji;
+  el.style.left = `${10 + Math.random() * 80}%`;
+  reactionLayer.appendChild(el);
+  setTimeout(() => el.remove(), 2700);
+}
+
+/* ===== Screen share ===== */
+function createPeerConnection(remoteId) {
+  const pc = new RTCPeerConnection(RTC_CONFIG);
+  peerConnections[remoteId] = pc;
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) {
+      socket.emit('screen-share-signal', { targetId: remoteId, signal: { candidate: e.candidate } });
+    }
+  };
+
+  pc.ontrack = (e) => {
+    remoteVideo.srcObject = e.streams[0];
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
+      delete peerConnections[remoteId];
+    }
+  };
+
+  return pc;
+}
+
+async function startShareToPeer(remoteId) {
+  const pc = createPeerConnection(remoteId);
+  localShareStream.getTracks().forEach((track) => pc.addTrack(track, localShareStream));
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  socket.emit('screen-share-signal', { targetId: remoteId, signal: pc.localDescription });
+}
+
+async function startScreenShare() {
+  try {
+    localShareStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+  } catch (err) {
+    return; // user cancelled the share picker — nothing to do
+  }
+
+  isSharing = true;
+  shareBtn.textContent = 'Stop sharing';
+  shareBtn.classList.add('sharing');
+  socket.emit('screen-share-started', { roomCode });
+
+  otherMembers.forEach((m) => startShareToPeer(m.id));
+
+  // If the user clicks the browser's own native "Stop sharing" control,
+  // catch that the same way as clicking our button.
+  localShareStream.getVideoTracks()[0].addEventListener('ended', stopScreenShare);
+}
+
+function stopScreenShare() {
+  if (localShareStream) {
+    localShareStream.getTracks().forEach((t) => t.stop());
+    localShareStream = null;
+  }
+  Object.keys(peerConnections).forEach((id) => {
+    peerConnections[id].close();
+    delete peerConnections[id];
+  });
+  isSharing = false;
+  shareBtn.textContent = 'Share screen';
+  shareBtn.classList.remove('sharing');
+  socket.emit('screen-share-stopped', { roomCode });
+}
+
+shareBtn.addEventListener('click', () => {
+  if (isSharing) stopScreenShare();
+  else startScreenShare();
+});
+
+closeShareBtn.addEventListener('click', () => {
+  // Viewer-side: just hide the overlay locally, doesn't stop the sharer.
+  shareOverlay.classList.add('hidden');
+  closeShareBtn.classList.add('hidden');
+});
 
 /* ===== Chat ===== */
 chatForm.addEventListener('submit', (e) => {
