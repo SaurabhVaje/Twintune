@@ -11,6 +11,7 @@
 <body>
 
 <div class="grain"></div>
+<div id="reaction-layer" class="reaction-layer"></div>
 
 <!-- ===== JOIN SCREEN ===== -->
 <main id="join-screen" class="screen join-screen">
@@ -46,8 +47,17 @@
       <span class="dot-live"></span>
       <span id="room-name-label">room</span>
     </div>
-    <div class="presence" id="presence-label">1 listening</div>
+    <div class="header-right">
+      <button id="share-screen-btn" class="btn-share">Share screen</button>
+      <div class="presence" id="presence-label">1 listening</div>
+    </div>
   </header>
+
+  <div id="screen-share-overlay" class="screen-share-overlay hidden">
+    <button id="close-share-btn" class="close-share hidden">✕</button>
+    <div class="share-banner" id="share-banner"></div>
+    <video id="remote-screen-video" autoplay playsinline></video>
+  </div>
 
   <section class="stage">
     <div class="player-wrap">
@@ -70,11 +80,25 @@
       <input id="search-input" type="text" placeholder="Search a song or paste a YouTube link…" autocomplete="off" />
       <button type="submit">Search</button>
     </form>
+    <p class="search-hint">Paste a link to <strong>play instantly</strong>. Search results let you queue songs up.</p>
     <div id="search-results" class="search-results"></div>
 
     <div class="controls">
       <button id="play-pause-btn" class="btn-icon" disabled>▶</button>
       <input id="seek-bar" type="range" min="0" max="100" value="0" disabled />
+    </div>
+
+    <div class="reactions-bar">
+      <button class="reaction-btn" data-emoji="❤️">❤️</button>
+      <button class="reaction-btn" data-emoji="🔥">🔥</button>
+      <button class="reaction-btn" data-emoji="😂">😂</button>
+      <button class="reaction-btn" data-emoji="🥺">🥺</button>
+      <button class="reaction-btn" data-emoji="👏">👏</button>
+    </div>
+
+    <div class="queue-panel">
+      <p class="queue-eyebrow">up next</p>
+      <div id="queue-list" class="queue-list"><p class="queue-empty">Nothing queued — search or paste a link above.</p></div>
     </div>
   </section>
 
