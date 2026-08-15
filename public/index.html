@@ -56,7 +56,11 @@
   <div id="screen-share-overlay" class="screen-share-overlay hidden">
     <button id="close-share-btn" class="close-share hidden">✕</button>
     <div class="share-banner" id="share-banner"></div>
-    <video id="remote-screen-video" autoplay playsinline></video>
+    <video id="remote-screen-video" autoplay playsinline muted></video>
+    <div class="share-actions">
+      <button id="unmute-share-btn" class="unmute-btn">🔇 Tap to unmute</button>
+      <p id="share-status" class="share-status"></p>
+    </div>
   </div>
 
   <section class="stage">
