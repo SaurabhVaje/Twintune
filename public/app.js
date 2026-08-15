@@ -13,7 +13,29 @@ let otherMembers = []; // [{ id, name }] — everyone else currently in the room
 let localShareStream = null;
 let isSharing = false;
 const peerConnections = {}; // remoteSocketId -> RTCPeerConnection
-const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    // Free TURN relay (Open Relay Project) — needed when devices are on
+    // different networks (e.g. one on wifi, one on mobile data), since
+    // STUN alone often can't get through carrier-grade NAT on cellular.
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+  ],
+};
 
 /* ===== DOM ===== */
 const joinScreen = document.getElementById('join-screen');
@@ -393,8 +415,17 @@ function createPeerConnection(remoteId) {
     }
   };
 
-  return pc;
-}
+  // Safari (including iOS) is inconsistent about firing connectionState,
+  // so track iceConnectionState too for reliable status feedback.
+  pc.oniceconnectionstatechange = () => {
+    if (pc.iceConnectionState === 'checking') {
+      shareStatus.textContent = 'Connecting…';
+    } else if (['connected', 'completed'].includes(pc.iceConnectionState)) {
+      shareStatus.textContent = '';
+    } else if (pc.iceConnectionState === 'failed') {
+      shareStatus.textContent = "Couldn't connect — try again, or make sure you're not on a restricted network.";
+    }
+  };
 
 async function startShareToPeer(remoteId) {
   const pc = createPeerConnection(remoteId);
