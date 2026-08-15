@@ -46,6 +46,8 @@ const shareOverlay = document.getElementById('screen-share-overlay');
 const remoteVideo = document.getElementById('remote-screen-video');
 const shareBanner = document.getElementById('share-banner');
 const closeShareBtn = document.getElementById('close-share-btn');
+const unmuteShareBtn = document.getElementById('unmute-share-btn');
+const shareStatus = document.getElementById('share-status');
 
 /* ===== Join flow ===== */
 joinForm.addEventListener('submit', (e) => {
@@ -158,6 +160,9 @@ function connectSocket() {
     shareOverlay.classList.add('hidden');
     closeShareBtn.classList.add('hidden');
     remoteVideo.srcObject = null;
+    remoteVideo.muted = true;
+    unmuteShareBtn.textContent = '🔇 Tap to unmute';
+    shareStatus.textContent = '';
   });
 }
 
@@ -371,9 +376,18 @@ function createPeerConnection(remoteId) {
 
   pc.ontrack = (e) => {
     remoteVideo.srcObject = e.streams[0];
+    // Muted autoplay is allowed by browsers without a click; unmuted often isn't.
+    // Force play explicitly so the frame actually renders even if the promise
+    // needs a moment, and don't let a rejected play() leave the video blank.
+    remoteVideo.play().catch((err) => console.warn('Video play() blocked, waiting for tap:', err));
   };
 
   pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') {
+      shareStatus.textContent = '';
+    } else if (['disconnected', 'failed'].includes(pc.connectionState)) {
+      shareStatus.textContent = 'Connection dropped — this can happen on strict wifi/VPNs. Try reconnecting or switching networks.';
+    }
     if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
       delete peerConnections[remoteId];
     }
@@ -433,6 +447,12 @@ closeShareBtn.addEventListener('click', () => {
   // Viewer-side: just hide the overlay locally, doesn't stop the sharer.
   shareOverlay.classList.add('hidden');
   closeShareBtn.classList.add('hidden');
+});
+
+unmuteShareBtn.addEventListener('click', () => {
+  remoteVideo.muted = !remoteVideo.muted;
+  unmuteShareBtn.textContent = remoteVideo.muted ? '🔇 Tap to unmute' : '🔊 Mute';
+  if (!remoteVideo.muted) remoteVideo.play().catch(() => {});
 });
 
 /* ===== Chat ===== */
