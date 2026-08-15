@@ -96,7 +96,6 @@ function connectSocket() {
     otherMembers = members.filter((m) => m.id !== socket.id);
     const names = members.map((m) => m.name);
     presenceLabel.textContent = `${count} listening — ${names.join(', ')}`;
-    // If we're already sharing, connect to anyone new who just joined.
     if (isSharing) {
       otherMembers.forEach((m) => {
         if (!peerConnections[m.id]) startShareToPeer(m.id);
@@ -154,7 +153,6 @@ function connectSocket() {
     let pc = peerConnections[fromId];
 
     if (signal.type === 'offer') {
-      // Someone is sharing their screen with us — set up a receive-only connection.
       pc = createPeerConnection(fromId);
       await pc.setRemoteDescription(new RTCSessionDescription(signal));
       const answer = await pc.createAnswer();
@@ -206,7 +204,6 @@ function onYouTubeIframeAPIReady() {
     },
   });
 }
-// YT API calls this global by name once the iframe script loads.
 window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
 
 function onPlayerStateChange(e) {
@@ -397,127 +394,3 @@ function createPeerConnection(remoteId) {
   };
 
   pc.ontrack = (e) => {
-    remoteVideo.srcObject = e.streams[0];
-    // Muted autoplay is allowed by browsers without a click; unmuted often isn't.
-    // Force play explicitly so the frame actually renders even if the promise
-    // needs a moment, and don't let a rejected play() leave the video blank.
-    remoteVideo.play().catch((err) => console.warn('Video play() blocked, waiting for tap:', err));
-  };
-
-  pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected') {
-      shareStatus.textContent = '';
-    } else if (['disconnected', 'failed'].includes(pc.connectionState)) {
-      shareStatus.textContent = 'Connection dropped — this can happen on strict wifi/VPNs. Try reconnecting or switching networks.';
-    }
-    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
-      delete peerConnections[remoteId];
-    }
-  };
-
-  // Safari (including iOS) is inconsistent about firing connectionState,
-  // so track iceConnectionState too for reliable status feedback.
-  pc.oniceconnectionstatechange = () => {
-    if (pc.iceConnectionState === 'checking') {
-      shareStatus.textContent = 'Connecting…';
-    } else if (['connected', 'completed'].includes(pc.iceConnectionState)) {
-      shareStatus.textContent = '';
-    } else if (pc.iceConnectionState === 'failed') {
-      shareStatus.textContent = "Couldn't connect — try again, or make sure you're not on a restricted network.";
-    }
-  };
-
-async function startShareToPeer(remoteId) {
-  const pc = createPeerConnection(remoteId);
-  localShareStream.getTracks().forEach((track) => pc.addTrack(track, localShareStream));
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  socket.emit('screen-share-signal', { targetId: remoteId, signal: pc.localDescription });
-}
-
-async function startScreenShare() {
-  try {
-    localShareStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-  } catch (err) {
-    return; // user cancelled the share picker — nothing to do
-  }
-
-  isSharing = true;
-  shareBtn.textContent = 'Stop sharing';
-  shareBtn.classList.add('sharing');
-  socket.emit('screen-share-started', { roomCode });
-
-  otherMembers.forEach((m) => startShareToPeer(m.id));
-
-  // If the user clicks the browser's own native "Stop sharing" control,
-  // catch that the same way as clicking our button.
-  localShareStream.getVideoTracks()[0].addEventListener('ended', stopScreenShare);
-}
-
-function stopScreenShare() {
-  if (localShareStream) {
-    localShareStream.getTracks().forEach((t) => t.stop());
-    localShareStream = null;
-  }
-  Object.keys(peerConnections).forEach((id) => {
-    peerConnections[id].close();
-    delete peerConnections[id];
-  });
-  isSharing = false;
-  shareBtn.textContent = 'Share screen';
-  shareBtn.classList.remove('sharing');
-  socket.emit('screen-share-stopped', { roomCode });
-}
-
-shareBtn.addEventListener('click', () => {
-  if (isSharing) stopScreenShare();
-  else startScreenShare();
-});
-
-closeShareBtn.addEventListener('click', () => {
-  // Viewer-side: just hide the overlay locally, doesn't stop the sharer.
-  shareOverlay.classList.add('hidden');
-  closeShareBtn.classList.add('hidden');
-});
-
-unmuteShareBtn.addEventListener('click', () => {
-  remoteVideo.muted = !remoteVideo.muted;
-  unmuteShareBtn.textContent = remoteVideo.muted ? '🔇 Tap to unmute' : '🔊 Mute';
-  if (!remoteVideo.muted) remoteVideo.play().catch(() => {});
-});
-
-/* ===== Chat ===== */
-chatForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const text = chatInput.value.trim();
-  if (!text) return;
-  socket.emit('chat-message', { roomCode, text });
-  chatInput.value = '';
-  socket.emit('typing', { roomCode, isTyping: false });
-});
-
-let typingDebounce;
-chatInput.addEventListener('input', () => {
-  socket.emit('typing', { roomCode, isTyping: true });
-  clearTimeout(typingDebounce);
-  typingDebounce = setTimeout(() => socket.emit('typing', { roomCode, isTyping: false }), 1500);
-});
-
-function addChatLine({ name, text, me, system }) {
-  const line = document.createElement('div');
-  if (system) {
-    line.className = 'chat-msg system';
-    line.textContent = text;
-  } else {
-    line.className = `chat-msg${me ? ' me' : ''}`;
-    line.innerHTML = `<div class="who">${escapeHtml(name)}</div><div class="bubble">${escapeHtml(text)}</div>`;
-  }
-  chatLog.appendChild(line);
-  chatLog.scrollTop = chatLog.scrollHeight;
-}
-
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
-}
